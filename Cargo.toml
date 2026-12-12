@@ -1,0 +1,67 @@
+# The decoder (this package, published) and its benchmark (bench/, not published) in one
+# workspace. The fuzz targets (fuzz/, nightly) are a workspace of their own.
+[workspace]
+members = ["bench"]
+resolver = "3"
+
+# what the benchmark inherits
+[workspace.package]
+edition = "2024"
+rust-version = "1.99"
+license = "MIT OR Apache-2.0"
+
+[package]
+name = "lamelle-zstd"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Pure-Rust zstd decoder, byte-exact with libzstd, for whole-slide image tiles"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/AzAvalon/lamelle-zstd"
+homepage = "https://github.com/AzAvalon/lamelle-zstd"
+documentation = "https://docs.rs/lamelle-zstd"
+readme = "README.md"
+keywords = ["zstd", "zstandard", "decoder", "decompression", "wsi"]
+categories = ["compression", "parser-implementations"]
+# What crates.io gets: the sources, the README and the licences (not bench/, fuzz/, tests/).
+include = ["/src/**/*.rs", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/NOTICE.md", "/licenses/*"]
+
+[lints]
+workspace = true
+
+[features]
+# Vector and assembly kernels (x86-64 with SSE2, BMI2 and AVX2, aarch64 with NEON), the only code
+# with `unsafe`. On by default: it changes no output, only the speed. Without it, the crate has no
+# unsafe code at all.
+simd = []
+# `lamelle_zstd::fuzzing`: entry points of the fuzz targets, not part of the API.
+fuzzing = []
+default = ["simd"]
+
+[dependencies]
+
+# The reference (libzstd, C): frames to decode, and their content. Not on WebAssembly, where the
+# tests take the frames of tests/data.
+[target.'cfg(not(target_family = "wasm"))'.dev-dependencies]
+zstd = { version = "0.14", default-features = false, features = ["experimental"] }
+
+[profile.release]
+debug = 1
+codegen-units = 1
+lto = "thin"
+
+[profile.bench]
+debug = 1
+
+[workspace.lints.rust]
+unsafe_op_in_unsafe_fn = "deny"
+unused_qualifications = "warn"
+
+[workspace.lints.clippy]
+# a range check before a cast is a `try_from`
+checked_conversions = "warn"
+# widening casts through `From`: they stop compiling if a type ever narrows or changes sign
+cast_lossless = "warn"
+# every unsafe block says why it is sound, for one unsafe operation
+undocumented_unsafe_blocks = "warn"
+multiple_unsafe_ops_per_block = "warn"

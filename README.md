@@ -6,7 +6,9 @@
 lamelle-zstd is a zstd decoder written in Rust. It gives the same bytes as libzstd. It is made for
 the tiles of whole-slide images, as [lamelle](https://github.com/AzAvalon/lamelle) reads them:
 it decodes into a buffer that you own, keeps its tables from one tile to the next, and allocates
-nothing for the window that a frame declares.
+nothing for the window that a frame declares. What it keeps is bounded: `Limits::max_retained`
+(64 MiB by default) is the most it holds after a call, a call that leaves more or fails frees it,
+`Decoder::shrink` frees it on demand and `Decoder::retained_bytes` tells what is held.
 
 ```rust
 use lamelle_zstd::{Decoder, frame_content_size};

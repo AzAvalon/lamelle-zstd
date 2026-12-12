@@ -1,0 +1,43 @@
+# cargo deny check: advisories (RustSec), licences, duplicate crates, sources.
+# audit.yml: every night, and on a pull request that changes a manifest, a lock file or this file.
+
+[graph]
+all-features = true
+
+[advisories]
+version = 2
+yanked = "deny"
+
+[licenses]
+version = 2
+confidence-threshold = 0.9
+# the permissive licences of the dependency tree (cargo deny warns about any not encountered)
+allow = [
+    "MIT",
+    "Apache-2.0",
+]
+
+# MPL-2.0 (file-level copyleft): petunia-zstd is a dependency of the unpublished benchmark only
+# (bench/), never of the decoder, and none of its code is copied into this repository.
+#
+# BSD-3-Clause (and BSD-2-Clause for zstd-sys): libzstd through the zstd crate, the reference of the
+# tests (a dev-dependency) and of the benchmark, never linked into the decoder.
+exceptions = [
+    { name = "petunia-zstd", allow = ["MPL-2.0"] },
+    { name = "zstd", allow = ["BSD-3-Clause"] },
+    { name = "zstd-safe", allow = ["BSD-3-Clause"] },
+    { name = "zstd-sys", allow = ["BSD-3-Clause", "BSD-2-Clause"] },
+]
+
+[licenses.private]
+# the crates that are not published (the benchmark, the fuzz targets)
+ignore = true
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

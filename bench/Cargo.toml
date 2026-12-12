@@ -1,0 +1,25 @@
+[package]
+name = "lamelle-zstd-bench"
+version = "0.0.0"
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Speed and parity of lamelle-zstd against other zstd decoders"
+# The comparison libraries (libzstd in C among them) are dependencies of this crate only, never of
+# the decoder.
+publish = false
+
+[lints]
+workspace = true
+
+[dependencies]
+lamelle-zstd = { path = ".." }
+# the pure-Rust zstd decoders, at their latest release (petunia-zstd: MPL-2.0, a dependency of this
+# unpublished crate only: deny.toml)
+ruzstd = { version = "0.9.1" }
+petunia-zstd = { version = "0.1.2" }
+
+# libzstd (C, built from source by zstd-sys): the reference of the bytes. Not on WebAssembly, where
+# the bench binary only answers the native harness (`external`).
+[target.'cfg(not(target_family = "wasm"))'.dependencies]
+zstd = { version = "0.14.5", default-features = false }
