@@ -77,6 +77,19 @@ fn read_below(src: &[u8], end: &mut isize, count: u32) -> u32 {
     low_bits(word.wrapping_shr(unread), count) as u32
 }
 
+/// 8 bytes from `start` on, for a `start` that has 8 bytes of `src` from it (another loads other
+/// bytes of `src`, or zeros): no branch to the ends of `src`.
+#[inline(always)]
+fn load_within(src: &[u8], start: isize) -> u64 {
+    let at = (start as usize).min(src.len().saturating_sub(8));
+    let word = src.get(at..at + 8).and_then(<[u8]>::first_chunk);
+    u64::from_le_bytes(word.copied().unwrap_or_default())
+}
+
+/// From so many bits into the stream on, a sequence of [`Quick::next`] has 8 bytes of the source
+/// for each load: it reads at most 31 + 16 bits before its last, which needs 57 below it.
+pub(crate) const QUICK_END: isize = 2 * 64 + REFILLED as isize;
+
 /// The bits below `end`, from a load that has at least `REFILLED` of them.
 struct Bits<'a> {
     src: &'a [u8],
@@ -199,6 +212,105 @@ pub(crate) fn decode_portable(
         literal_len,
         match_len,
         offset: resolve(repeats, value, literal_len),
+    }
+}
+
+/// The bits of a stream, read by [`Quick::next`] from the top of 8 bytes of `src` at `at`,
+/// below the `consumed` highest, while a sequence starts [`QUICK_END`] bits or more from the
+/// start of the stream.
+pub(crate) struct Quick<'a> {
+    src: &'a [u8],
+    at: usize,
+    word: u64,
+    consumed: u32,
+}
+
+impl<'a> Quick<'a> {
+    /// At `end`, unless it is below [`QUICK_END`]. `end` is at most `8 * src.len()`.
+    #[inline(always)]
+    pub(crate) fn new(src: &'a [u8], end: isize) -> Option<Self> {
+        if end < QUICK_END {
+            return None;
+        }
+        let at = ((end - 57) >> 3) as usize;
+        let consumed = (8 * at as isize + 64 - end) as u32;
+        Some(Self {
+            src,
+            at,
+            word: load_within(src, at as isize),
+            consumed,
+        })
+    }
+
+    /// Where the unread bits end.
+    #[inline(always)]
+    pub(crate) fn end(&self) -> isize {
+        8 * self.at as isize + 64 - self.consumed as isize
+    }
+
+    /// Whether the next sequence starts far enough from the start of the stream.
+    #[inline(always)]
+    pub(crate) fn has_room(&self) -> bool {
+        self.end() >= QUICK_END
+    }
+
+    /// Moves down by the whole bytes read: 57 bits or more are unread in the word.
+    #[inline(always)]
+    fn reload(&mut self) {
+        self.at = self.at.wrapping_sub((self.consumed >> 3) as usize);
+        self.consumed &= 7;
+        self.word = load_within(self.src, self.at as isize);
+    }
+
+    /// The next `count` bits, `count` at most 32, as many unread in the word.
+    #[inline(always)]
+    fn read(&mut self, count: u32) -> u32 {
+        let value = self.word.wrapping_shl(self.consumed) >> 1 >> (63 - count);
+        self.consumed += count;
+        value as u32
+    }
+
+    /// What [`decode_portable`] decodes, for a sequence that [`Self::has_room`]: a reload of
+    /// the word before the offset, and another before the literal length.
+    #[inline(always)]
+    pub(crate) fn next(
+        &mut self,
+        entries: &Entries,
+        states: &mut [usize; 3],
+        has_next: bool,
+        repeats: &mut [u32; GROUP],
+    ) -> Sequence {
+        let [a, b, c] = *states;
+        let literal_length = entries.literal_lengths.at(a);
+        let offset = entries.offsets.at(b);
+        let match_length = entries.match_lengths.at(c);
+        self.reload();
+        let value = offset.base + self.read(u32::from(offset.extra_bits));
+        // Short lengths have no extra bits.
+        let mut match_len = match_length.base;
+        if match_length.extra_bits != 0 {
+            match_len += self.read(u32::from(match_length.extra_bits));
+        }
+        // Up to 16 + 26 bits follow. A branch here would be taken at random.
+        self.reload();
+        let mut literal_len = literal_length.base;
+        if literal_length.extra_bits != 0 {
+            literal_len += self.read(u32::from(literal_length.extra_bits));
+        }
+        if has_next {
+            let mut next = |entry: &Entry| {
+                usize::from(entry.next) + self.read(u32::from(entry.state_bits)) as usize
+            };
+            let literal_lengths = next(literal_length);
+            let match_lengths = next(match_length);
+            let offsets = next(offset);
+            *states = [literal_lengths, offsets, match_lengths];
+        }
+        Sequence {
+            literal_len,
+            match_len,
+            offset: resolve(repeats, value, literal_len),
+        }
     }
 }
 

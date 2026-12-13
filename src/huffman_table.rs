@@ -17,7 +17,7 @@ pub(crate) struct HuffmanTable {
     /// The first `1 << log` are set, with lengths from 1 to `log`.
     pub(crate) rows: [[u8; 2]; (1 << LOG_MAX) + FILL],
     /// The same for `pair_log` bits, with two symbols in the upper half. If only one fits, the
-    /// filler follows.
+    /// filler follows. How many there are is in bits 8 and 9 (the length is below 64).
     pub(crate) pairs: [u32; 1 << QUICK_LOG],
     pub(crate) lengths_by_symbol: [u8; 256],
     /// It has no code.
@@ -133,7 +133,10 @@ impl HuffmanTable {
         let (mut start, mut last) = (0, 0u32);
         while start < size {
             let (length, symbol) = self.row((start as u64) << (64 - log), shift);
-            let (left, first) = (log - length % 64, (length % 64) | u32::from(symbol) << 16);
+            let (left, first) = (
+                log - length % 64,
+                (length % 64) | ONE | u32::from(symbol) << 16,
+            );
             if last % 64 == length % 64 {
                 for index in start..start + (1 << left) {
                     let from = *self.pairs.at(index - (1 << left));
@@ -142,7 +145,7 @@ impl HuffmanTable {
             } else {
                 for index in 0..1 << left {
                     let (more, next) = self.row((index as u64) << (63 - left) << 1, shift);
-                    let second = (more % 64) | u32::from(next) << 24;
+                    let second = (more % 64) | ONE | u32::from(next) << 24;
                     let second = select_unpredictable(more % 64 <= left, second, alone);
                     *self.pairs.at_mut(start + index) = first + second;
                 }
@@ -251,8 +254,9 @@ impl HuffmanTable {
         outs: &mut [&mut [u8]; N],
         written: &mut [usize; N],
     ) {
-        /// Lookups a load: their codes take at most `pair_log` bits each, 55 in all.
-        const LOOKUPS: usize = 5;
+        if let Some(lanes) = four_lanes(starts, ats, outs, written) {
+            return self.decode_pairs_4(src, lanes);
+        }
         let shift = 64 - self.pair_log;
         let most = (LOOKUPS as u32 * self.pair_log) as isize;
         let filler = u32::from(*self.fillers.at(0));
@@ -304,6 +308,9 @@ impl HuffmanTable {
         outs: &mut [&mut [u8]; N],
         written: &mut [usize; N],
     ) {
+        if let Some(lanes) = four_lanes(starts, ats, outs, written) {
+            return self.decode_bulk_4::<ROUND>(src, lanes);
+        }
         let shift = 64 - self.log;
         let most = ROUND as isize * self.log as isize;
         loop {
@@ -335,6 +342,165 @@ impl HuffmanTable {
         }
     }
 }
+
+impl HuffmanTable {
+    /// [`Self::decode_pairs`] for four streams. Each stream's position is in locals of its own,
+    /// and its symbols go straight to its output.
+    #[inline(always)]
+    fn decode_pairs_4(&self, src: &[u8], (starts, ats, outs, written): Lanes<'_, '_>) {
+        let shift = 64 - self.pair_log;
+        let most = (LOOKUPS as u32 * self.pair_log) as isize;
+        // One lookup: up to two symbols at `count` in `window`.
+        let lookup =
+            |bits: &mut u64, at: &mut isize, window: &mut [u8; WINDOW], count: &mut usize| {
+                let row = *self.pairs.at((*bits >> shift) as usize);
+                let length = row % 64;
+                // `count` is at most `2 * LOOKUPS - 2` here.
+                let index = (*count).min(WINDOW - 2);
+                if let Some(two) = window
+                    .get_mut(index..)
+                    .and_then(<[u8]>::first_chunk_mut::<2>)
+                {
+                    *two = ((row >> 16) as u16).to_le_bytes();
+                }
+                *count += (row / ONE % 4) as usize;
+                *bits <<= length;
+                *at -= length as isize;
+            };
+        loop {
+            let rounds = rounds((starts, ats), (outs, written), most, WINDOW);
+            if rounds == 0 {
+                return;
+            }
+            let [o0, o1, o2, o3] = outs;
+            let [mut a0, mut a1, mut a2, mut a3] = *ats;
+            let [mut w0, mut w1, mut w2, mut w3] = *written;
+            let mut is_done = false;
+            for _ in 0..rounds {
+                let (Some(d0), Some(d1), Some(d2), Some(d3)) = (
+                    o0.get_mut(w0..).and_then(<[u8]>::first_chunk_mut::<WINDOW>),
+                    o1.get_mut(w1..).and_then(<[u8]>::first_chunk_mut::<WINDOW>),
+                    o2.get_mut(w2..).and_then(<[u8]>::first_chunk_mut::<WINDOW>),
+                    o3.get_mut(w3..).and_then(<[u8]>::first_chunk_mut::<WINDOW>),
+                ) else {
+                    // Not as `rounds` leaves room: the rest goes symbol by symbol.
+                    is_done = true;
+                    break;
+                };
+                let (mut b0, mut b1, mut b2, mut b3) = (
+                    below(src, a0),
+                    below(src, a1),
+                    below(src, a2),
+                    below(src, a3),
+                );
+                let (mut n0, mut n1, mut n2, mut n3) = (0, 0, 0, 0);
+                for _ in 0..LOOKUPS {
+                    lookup(&mut b0, &mut a0, d0, &mut n0);
+                    lookup(&mut b1, &mut a1, d1, &mut n1);
+                    lookup(&mut b2, &mut a2, d2, &mut n2);
+                    lookup(&mut b3, &mut a3, d3, &mut n3);
+                }
+                (w0, w1, w2, w3) = (w0 + n0, w1 + n1, w2 + n2, w3 + n3);
+            }
+            *ats = [a0, a1, a2, a3];
+            *written = [w0, w1, w2, w3];
+            if is_done {
+                return;
+            }
+        }
+    }
+
+    /// [`Self::decode_bulk`] for four streams. Each stream's position is in locals of its own,
+    /// and its symbols go straight to its output, `ROUND` at a time.
+    #[inline(always)]
+    fn decode_bulk_4<const ROUND: usize>(
+        &self,
+        src: &[u8],
+        (starts, ats, outs, written): Lanes<'_, '_>,
+    ) {
+        let shift = 64 - self.log;
+        let most = ROUND as isize * self.log as isize;
+        // One symbol, at `index` of `chunk`.
+        let symbol = |bits: &mut u64, at: &mut isize, chunk: &mut [u8; ROUND], index: usize| {
+            let [length, byte] = self.rows.at((*bits >> shift) as usize);
+            *chunk.at_mut(index) = *byte;
+            *bits <<= u32::from(*length) % 64;
+            *at -= isize::from(*length);
+        };
+        loop {
+            let rounds = rounds((starts, ats), (outs, written), most, ROUND);
+            if rounds == 0 {
+                return;
+            }
+            let len = rounds * ROUND;
+            let [o0, o1, o2, o3] = outs;
+            let [w0, w1, w2, w3] = *written;
+            let (Some(d0), Some(d1), Some(d2), Some(d3)) = (
+                o0.get_mut(w0..w0 + len),
+                o1.get_mut(w1..w1 + len),
+                o2.get_mut(w2..w2 + len),
+                o3.get_mut(w3..w3 + len),
+            ) else {
+                return;
+            };
+            let [mut a0, mut a1, mut a2, mut a3] = *ats;
+            let chunks = (d0.as_chunks_mut::<ROUND>().0.iter_mut())
+                .zip(d1.as_chunks_mut::<ROUND>().0)
+                .zip(d2.as_chunks_mut::<ROUND>().0)
+                .zip(d3.as_chunks_mut::<ROUND>().0);
+            for (((c0, c1), c2), c3) in chunks {
+                let (mut b0, mut b1, mut b2, mut b3) = (
+                    below(src, a0),
+                    below(src, a1),
+                    below(src, a2),
+                    below(src, a3),
+                );
+                for index in 0..ROUND {
+                    symbol(&mut b0, &mut a0, c0, index);
+                    symbol(&mut b1, &mut a1, c1, index);
+                    symbol(&mut b2, &mut a2, c2, index);
+                    symbol(&mut b3, &mut a3, c3, index);
+                }
+            }
+            *ats = [a0, a1, a2, a3];
+            *written = [w0 + len, w1 + len, w2 + len, w3 + len];
+        }
+    }
+}
+
+/// The starts, positions, outputs and counts written of four streams.
+type Lanes<'a, 'b> = (
+    &'a [isize; 4],
+    &'a mut [isize; 4],
+    &'a mut [&'b mut [u8]; 4],
+    &'a mut [usize; 4],
+);
+
+/// The same arrays as [`Lanes`] where `N` is 4.
+#[inline(always)]
+fn four_lanes<'a, 'b, const N: usize>(
+    starts: &'a [isize; N],
+    ats: &'a mut [isize; N],
+    outs: &'a mut [&'b mut [u8]; N],
+    written: &'a mut [usize; N],
+) -> Option<Lanes<'a, 'b>> {
+    Some((
+        starts.as_slice().try_into().ok()?,
+        ats.as_mut_slice().try_into().ok()?,
+        outs.as_mut_slice().try_into().ok()?,
+        written.as_mut_slice().try_into().ok()?,
+    ))
+}
+
+/// A symbol in a row of pairs, in the bits of the count.
+const ONE: u32 = 1 << 8;
+
+/// Lookups of pairs a load: their codes take at most `pair_log` bits each, 55 in all.
+const LOOKUPS: usize = 5;
+/// The output of a stream that a round of [`HuffmanTable::decode_pairs_4`] writes in: room for
+/// the `2 * LOOKUPS` symbols it may have, and a power of two, so that a position in it is masked.
+const WINDOW: usize = 16;
+const _: () = assert!(2 * LOOKUPS <= WINDOW && WINDOW.is_power_of_two());
 
 /// The 8 bytes of `src` that end with the one of bit `at - 1`, that bit at the top. `at` is at
 /// least 64.

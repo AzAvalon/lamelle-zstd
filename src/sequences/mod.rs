@@ -8,7 +8,7 @@ use crate::destination::{Destination, OVERSHOOT};
 use crate::error::{Error, Result};
 use crate::format::CodeKind;
 use crate::literals::LITERALS_PADDING;
-use crate::reader::{Entries, Entry, Reader, Sequence, decode_portable};
+use crate::reader::{Entries, Entry, QUICK_END, Quick, Reader, Sequence, decode_portable};
 use crate::tables::{LITERAL_LENGTH, MATCH_LENGTH, OFFSET, Tables};
 
 pub(crate) use descriptions::{predefined_tables, read_rle_table, read_table};
@@ -78,6 +78,9 @@ fn run_one_by_one(
     let mut batch = [Sequence::default(); BATCH];
     // For a few, the entries are not worth making.
     let entries = (reader.left >= BATCH).then(|| kept.of(reader.tables));
+    if let Some(entries) = &entries {
+        decode_and_write(reader, entries, literals, destination, &mut positions)?;
+    }
     loop {
         let count = match &entries {
             Some(entries) => decode_batch(reader, entries, &mut batch),
@@ -344,34 +347,100 @@ fn write_batch(
     let end_max = destination.end();
     let tape = destination.tape();
     let room_end = tape.len().saturating_sub(2 * WIDE).min(end_max);
-    let (mut literal_start, mut start) = *positions;
     let mut written = 0;
     for sequence in sequences {
-        let (literal_len, match_len) = (sequence.literal_len as usize, sequence.match_len as usize);
-        let offset = sequence.offset as usize;
-        let ahead = start + literal_len;
-        let end_of_sequence = ahead + match_len;
-        let literal_end = literal_start + literal_len;
-        // `padded` is at most `LITERALS_PADDING` longer than `literals`, which it starts with.
-        if end_of_sequence > room_end
-            || offset.wrapping_sub(1) >= ahead
-            || literal_end + 2 * WIDE > padded.len()
-        {
+        if !write_quick(sequence, (tape, room_end), padded, positions) {
             break;
         }
-        let planned = Planned {
-            literal_start,
-            start,
-            literal_len,
-            match_len,
-            offset,
-        };
-        write_planned(tape, padded, planned);
-        (literal_start, start) = (literal_end, end_of_sequence);
         written += 1;
     }
-    *positions = (literal_start, start);
     written
+}
+
+/// Writes `sequence` at `positions` as [`write_batch`] does, and moves them on, if it is valid
+/// and its copies have room: its end on the tape at most `room_end`. Else writes nothing.
+#[inline(always)]
+fn write_quick(
+    sequence: &Sequence,
+    (tape, room_end): (&mut [u8], usize),
+    padded: &[u8],
+    positions: &mut (usize, usize),
+) -> bool {
+    let (literal_start, start) = *positions;
+    let (literal_len, match_len) = (sequence.literal_len as usize, sequence.match_len as usize);
+    let offset = sequence.offset as usize;
+    let ahead = start + literal_len;
+    let end_of_sequence = ahead + match_len;
+    let literal_end = literal_start + literal_len;
+    // `padded` is at most `LITERALS_PADDING` longer than `literals`, which it starts with.
+    if end_of_sequence > room_end
+        || offset.wrapping_sub(1) >= ahead
+        || literal_end + 2 * WIDE > padded.len()
+    {
+        return false;
+    }
+    let planned = Planned {
+        literal_start,
+        start,
+        literal_len,
+        match_len,
+        offset,
+    };
+    write_planned(tape, padded, planned);
+    *positions = (literal_end, end_of_sequence);
+    true
+}
+
+/// While a sequence starts [`QUICK_END`](crate::reader::QUICK_END) bits or more from the start
+/// of the stream, decodes it and writes it at once: with the quick copies where they have room,
+/// else with [`run_one`]. Moves `positions` on.
+#[inline(never)]
+fn decode_and_write(
+    reader: &mut Reader<'_>,
+    entries: &Entries,
+    literals: [&[u8]; 2],
+    destination: &mut Destination<'_, '_>,
+    positions: &mut (usize, usize),
+) -> Result<()> {
+    let Some(mut bits) = Quick::new(reader.src, reader.bits_left) else {
+        return Ok(());
+    };
+    let [padded, _] = literals;
+    let (mut states, mut left) = (reader.states, reader.left);
+    let mut repeats = reader.repeats;
+    let mut here = *positions;
+    let mut result = Ok(());
+    while left != 0 && bits.has_room() {
+        let end_max = destination.end();
+        let tape = destination.tape();
+        let room_end = tape.len().saturating_sub(2 * WIDE).min(end_max);
+        let mut slow = None;
+        'quick: while left != 0 && bits.has_room() {
+            // So many have room for certain: a sequence reads at most 89 bits.
+            let sure = (bits.end() - QUICK_END) as usize / 89 + 1;
+            for _ in 0..sure.min(left) {
+                left -= 1;
+                let sequence = bits.next(entries, &mut states, left != 0, &mut repeats);
+                if !write_quick(&sequence, (tape, room_end), padded, &mut here) {
+                    slow = Some(sequence);
+                    break 'quick;
+                }
+            }
+        }
+        if let Some(sequence) = slow {
+            match run_one(&sequence, here, literals, destination) {
+                Ok(next) => here = next,
+                Err(error) => {
+                    result = Err(error);
+                    break;
+                }
+            }
+        }
+    }
+    *positions = here;
+    (reader.bits_left, reader.states, reader.left, reader.repeats) =
+        (bits.end(), states, left, repeats);
+    result
 }
 
 /// Runs the `count` sequences in `src[start..]`. Returns how many bytes they wrote, and how many
