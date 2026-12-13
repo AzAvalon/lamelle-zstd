@@ -271,7 +271,7 @@ impl<'a> Quick<'a> {
     }
 
     /// What [`decode_portable`] decodes, for a sequence that [`Self::has_room`]: a reload of
-    /// the word, and a second when the offset and the match length take more than 15 bits.
+    /// the word before the offset, and another before the literal length.
     #[inline(always)]
     pub(crate) fn next(
         &mut self,
@@ -291,10 +291,8 @@ impl<'a> Quick<'a> {
         if match_length.extra_bits != 0 {
             match_len += self.read(u32::from(match_length.extra_bits));
         }
-        // Up to 16 + 26 bits follow.
-        if u32::from(offset.extra_bits) + u32::from(match_length.extra_bits) > 15 {
-            self.reload();
-        }
+        // Up to 16 + 26 bits follow. A branch here would be taken at random.
+        self.reload();
         let mut literal_len = literal_length.base;
         if literal_length.extra_bits != 0 {
             literal_len += self.read(u32::from(literal_length.extra_bits));
