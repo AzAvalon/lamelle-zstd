@@ -76,22 +76,50 @@ libzstd there.
 
 ### WebAssembly (Node.js 24 on the x86-64 machine)
 
-libzstd does not run here, so there is no ratio to it. lamelle-zstd runs its portable safe code
-on WebAssembly (its kernels are x86-64 and aarch64 only); petunia-zstd, which reads its tables
-and copies without bounds checks, is still faster.
+Time to decode the whole corpus in milliseconds, lower is better, median of 7 rounds. libzstd does
+not run here. lamelle-zstd runs its portable safe code on WebAssembly (its kernels are x86-64 and
+aarch64 only). The last column is petunia-zstd's time over ours: above x1.00 we are faster.
 
-| Corpus | lamelle-zstd, simd128 | lamelle-zstd, no simd128 | ruzstd | petunia-zstd | lamelle-zstd ÷ petunia-zstd |
-|---|---:|---:|---:|---:|---:|
-| czi-zstd0 | 529 | 507 | 184 | 630 | x0.84 |
-| czi-zstd1 | 889 | 874 | 267 | 1106 | x0.80 |
-| gray16-l01 | 519 | 502 | 164 | 658 | x0.79 |
-| gray16-l03 | 454 | 436 | 184 | 565 | x0.80 |
-| gray16-l03-checksum | 440 | 423 | 184 | 563 | x0.78 |
-| gray16-l09 | 468 | 451 | 175 | 588 | x0.80 |
-| gray16-l19 | 478 | 467 | 170 | 603 | x0.79 |
-| tiff-l3 | 491 | 476 | 174 | 610 | x0.81 |
-| tiff-l9 | 500 | 487 | 178 | 618 | x0.81 |
-| tiff-l3-checksum | 487 | 472 | 178 | 623 | x0.78 |
+With simd128:
+
+| Corpus | lamelle-zstd | ruzstd | petunia-zstd | petunia-zstd ÷ lamelle-zstd |
+|---|---:|---:|---:|---:|
+| czi-zstd0 | 7.47 | 25.34 | 7.47 | x1.00 |
+| czi-zstd1 | 3.97 | 17.37 | 4.19 | x1.06 |
+| gray16-l01 | 2.18 | 9.49 | 2.33 | x1.07 |
+| gray16-l03 | 2.71 | 8.42 | 2.74 | x1.01 |
+| gray16-l03-checksum | 2.83 | 8.43 | 2.73 | x0.96 |
+| gray16-l09 | 2.59 | 8.81 | 2.61 | x1.01 |
+| gray16-l19 | 2.47 | 9.1 | 2.57 | x1.04 |
+| tiff-l3 | 130.3 | 460.1 | 132.5 | x1.02 |
+| tiff-l9 | 128.9 | 447.4 | 129.5 | x1.00 |
+| tiff-l3-checksum | 32.96 | 111.9 | 31.9 | x0.97 |
+
+Without simd128:
+
+| Corpus | lamelle-zstd | ruzstd | petunia-zstd | petunia-zstd ÷ lamelle-zstd |
+|---|---:|---:|---:|---:|
+| czi-zstd0 | 7.55 | 25.18 | 7.58 | x1.00 |
+| czi-zstd1 | 4.06 | 17.16 | 4.28 | x1.05 |
+| gray16-l01 | 2.24 | 9.32 | 2.38 | x1.06 |
+| gray16-l03 | 2.75 | 8.24 | 2.79 | x1.01 |
+| gray16-l03-checksum | 2.88 | 8.27 | 2.79 | x0.97 |
+| gray16-l09 | 2.64 | 8.65 | 2.66 | x1.01 |
+| gray16-l19 | 2.52 | 8.98 | 2.62 | x1.04 |
+| tiff-l3 | 134.8 | 454.1 | 131.5 | x0.98 |
+| tiff-l9 | 131.9 | 441.2 | 129.8 | x0.98 |
+| tiff-l3-checksum | 33.61 | 110.5 | 31.95 | x0.95 |
+
+We are ahead of or level with petunia-zstd (within 1%) on every corpus except the two checksum
+corpora, where we are 3% to 5% behind. That is not a like-for-like comparison: **petunia-zstd 0.1.2 does not
+verify the zstd content checksum, and lamelle-zstd does** (xxHash64, on by default; the two
+corpora are `gray16-l03-checksum` and `tiff-l3-checksum`). On the same two
+corpora natively, with verification off, lamelle-zstd would run about 6% faster (x1.50 petunia-zstd
+on x86-64, x1.52 to x1.57 on arm64); we keep verification on, and the benchmark has no decoder that
+turns it off.
+
+On the portable build without simd128, `tiff-l3` (x0.98) and `tiff-l9` (x0.98) are also a little
+behind.
 
 ## How to run it
 
