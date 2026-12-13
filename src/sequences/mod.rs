@@ -8,7 +8,7 @@ use crate::destination::{Destination, OVERSHOOT};
 use crate::error::{Error, Result};
 use crate::format::CodeKind;
 use crate::literals::LITERALS_PADDING;
-use crate::reader::{Entries, Entry, Reader, Sequence, decode_portable};
+use crate::reader::{Entries, Entry, QUICK_END, Reader, Sequence, decode_portable};
 use crate::tables::{LITERAL_LENGTH, MATCH_LENGTH, OFFSET, Tables};
 
 pub(crate) use descriptions::{predefined_tables, read_rle_table, read_table};
@@ -178,10 +178,23 @@ fn decode_batch(
     let mut repeats = reader.repeats;
     let most = left.min(BATCH);
     let mut count = 0;
+    // Far from the start of the source: loads without a branch to its ends.
+    while count < most && end >= QUICK_END {
+        count += 1;
+        let has_next = count != left;
+        let sequence = decode_portable::<true>(
+            entries,
+            src,
+            (&mut end, &mut states),
+            has_next,
+            &mut repeats,
+        );
+        *batch.at_mut(count - 1) = sequence;
+    }
     while count < most && end >= 0 {
         count += 1;
         let has_next = count != left;
-        let sequence = decode_portable(
+        let sequence = decode_portable::<false>(
             entries,
             src,
             (&mut end, &mut states),

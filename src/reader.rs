@@ -77,8 +77,22 @@ fn read_below(src: &[u8], end: &mut isize, count: u32) -> u32 {
     low_bits(word.wrapping_shr(unread), count) as u32
 }
 
-/// The bits below `end`, from a load that has at least `REFILLED` of them.
-struct Bits<'a> {
+/// 8 bytes from `start` on, for a `start` that has 8 bytes of `src` from it (another loads other
+/// bytes of `src`, or zeros): no branch to the ends of `src`.
+#[inline(always)]
+fn load_within(src: &[u8], start: isize) -> u64 {
+    let at = (start as usize).min(src.len().saturating_sub(8));
+    let word = src.get(at..at + 8).and_then(<[u8]>::first_chunk);
+    u64::from_le_bytes(word.copied().unwrap_or_default())
+}
+
+/// Below this, a sequence of [`decode_portable`] may load near the start of its source: it reads
+/// at most 31 + 16 + 16 bits before its last load, which needs `REFILLED` below it.
+pub(crate) const QUICK_END: isize = 2 * 64 + REFILLED as isize;
+
+/// The bits below `end`, from a load that has at least `REFILLED` of them. `QUICK` where every
+/// load has 8 bytes of the source (`end` at least [`QUICK_END`] when the sequence starts).
+struct Bits<'a, const QUICK: bool = false> {
     src: &'a [u8],
     word: u64,
     /// How many bits of `word` are below `end`.
@@ -87,7 +101,7 @@ struct Bits<'a> {
     base: isize,
 }
 
-impl<'a> Bits<'a> {
+impl<'a, const QUICK: bool> Bits<'a, QUICK> {
     #[inline(always)]
     fn new(src: &'a [u8], end: isize) -> Self {
         let mut bits = Self {
@@ -110,7 +124,11 @@ impl<'a> Bits<'a> {
     fn refill(&mut self) {
         let end = self.end();
         let start = (end - REFILLED as isize) >> 3;
-        self.word = load(self.src, start);
+        self.word = if QUICK {
+            load_within(self.src, start)
+        } else {
+            load(self.src, start)
+        };
         self.base = 8 * start;
         self.avail = (end - self.base) as u32;
     }
@@ -166,7 +184,7 @@ pub(crate) struct Entries {
 
 /// What [`decode`] decodes, from the [`Entry`] of each state's row.
 #[inline(always)]
-pub(crate) fn decode_portable(
+pub(crate) fn decode_portable<const QUICK: bool>(
     entries: &Entries,
     src: &[u8],
     (end, states): (&mut isize, &mut [usize; 3]),
@@ -177,16 +195,17 @@ pub(crate) fn decode_portable(
     let literal_length = entries.literal_lengths.at(a);
     let offset = entries.offsets.at(b);
     let match_length = entries.match_lengths.at(c);
-    let mut bits = Bits::new(src, *end);
-    let number =
-        |bits: &mut Bits<'_>, entry: &Entry| entry.base + bits.read(u32::from(entry.extra_bits));
+    let mut bits = Bits::<QUICK>::new(src, *end);
+    let number = |bits: &mut Bits<'_, QUICK>, entry: &Entry| {
+        entry.base + bits.read(u32::from(entry.extra_bits))
+    };
     let value = number(&mut bits, offset);
     bits.refill_below(32);
     let match_len = number(&mut bits, match_length);
     let literal_len = number(&mut bits, literal_length);
     if has_next {
         bits.refill_below(26);
-        let next = |bits: &mut Bits<'_>, entry: &Entry| {
+        let next = |bits: &mut Bits<'_, QUICK>, entry: &Entry| {
             usize::from(entry.next) + bits.read(u32::from(entry.state_bits)) as usize
         };
         let literal_lengths = next(&mut bits, literal_length);
