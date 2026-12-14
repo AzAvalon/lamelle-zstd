@@ -87,7 +87,7 @@ checks them. A corpus is a directory of `.zst` files, one frame each.
 
 | Target | What |
 |---|---|
-| `make pull-corpus` | downloads the corpora to `CORPUS_DIR` (default `target/corpus`) and checks them; needs `R2_BUCKET` and the `AWS_*` variables |
+| `make pull-corpus` | downloads the corpora to `CORPUS_DIR` (default `.corpus`) and checks them; needs `R2_BUCKET` and the `AWS_*` variables |
 | `make bench` | the run (`BENCH_CORPORA`) on core `BENCH_CPU`, results in `BENCH_OUT` (default `target/bench`) |
 | `make bench-wasm` | the WebAssembly run under Node.js 24, results in `BENCH_WASM_OUT` |
 | `make bench-site` | the site of `BENCH_OUT` alone, in `target/site` |
