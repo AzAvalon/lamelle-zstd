@@ -1,5 +1,6 @@
 #![doc = include_str!("../README.md")]
-// All `unsafe` is in the `simd` module; without the feature, there is none.
+// All `unsafe` is in the `simd` module and in `zeroed` (an allocation of zeros that may fail),
+// both behind the feature; without it, there is none.
 #![cfg_attr(not(feature = "simd"), forbid(unsafe_code))]
 #![cfg_attr(feature = "simd", deny(unsafe_code))]
 // Frames come from anywhere: a panic must not be reachable from the input.
@@ -41,6 +42,7 @@ mod tables;
 #[cfg(test)]
 mod tests;
 mod xxhash;
+mod zeroed;
 
 pub use decoder::Decoder;
 pub use error::{Error, Result};

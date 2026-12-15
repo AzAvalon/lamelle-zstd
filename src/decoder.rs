@@ -10,6 +10,7 @@ use crate::frame::{
 use crate::options::DecodeOptions;
 use crate::output::Output;
 use crate::xxhash::XxHash64;
+use crate::zeroed::try_zeroed_vec;
 
 /// How many bytes before the content of a block the block decoder gets (fewer for the first blocks
 /// of a frame: the magic number, a header of 2 bytes and the block header make 9). The sequence
@@ -119,12 +120,9 @@ impl Decoder {
 
     /// Into a new vector of `len` bytes.
     fn decode_to_new(&mut self, src: &[u8], len: usize) -> Result<(Vec<u8>, usize)> {
-        // One allocation, and a refusal is an error. The zeros are written here: safe code has
-        // no zeroed allocation that may fail (`vec![0; len]` aborts), and trying the allocator
-        // first proves nothing about the allocation that follows.
-        let mut out = Vec::new();
-        out.try_reserve_exact(len)?;
-        out.resize(len, 0);
+        // Zeroed by the allocator (`calloc`: fresh pages are not written twice), in one
+        // allocation, whose refusal is an error.
+        let mut out = try_zeroed_vec(len)?;
         let written = self.decode_into(src, &mut out)?;
         Ok((out, written))
     }
