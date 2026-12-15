@@ -119,10 +119,12 @@ impl Decoder {
 
     /// Into a new vector of `len` bytes.
     fn decode_to_new(&mut self, src: &[u8], len: usize) -> Result<(Vec<u8>, usize)> {
-        // Allocated zeroed (`calloc`: fresh pages are not written twice), once the allocator
-        // has said that it has room, so that a failure is an error.
-        Vec::<u8>::new().try_reserve_exact(len)?;
-        let mut out = vec![0; len];
+        // One allocation, and a refusal is an error. The zeros are written here: safe code has
+        // no zeroed allocation that may fail (`vec![0; len]` aborts), and trying the allocator
+        // first proves nothing about the allocation that follows.
+        let mut out = Vec::new();
+        out.try_reserve_exact(len)?;
+        out.resize(len, 0);
         let written = self.decode_into(src, &mut out)?;
         Ok((out, written))
     }
