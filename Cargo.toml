@@ -30,9 +30,9 @@ include = ["/src/**/*.rs", "/README.md", "/LICENSE-APACHE", "/LICENSE-MIT", "/NO
 workspace = true
 
 [features]
-# Vector and assembly kernels (x86-64 with SSE2, BMI2 and AVX2, aarch64 with NEON), the only code
-# with `unsafe`. On by default: it changes no output, only the speed. Without it, the crate has no
-# unsafe code at all.
+# Vector and assembly kernels (x86-64 with SSE2, BMI2 and AVX2, aarch64 with NEON) and the zeroed
+# allocation of `decode_to_vec` that may fail (src/zeroed.rs): the only code with `unsafe`. On by
+# default: it changes no output, only the speed. Without it, the crate has no unsafe code at all.
 simd = []
 # `lamelle_zstd::fuzzing`: entry points of the fuzz targets, not part of the API.
 fuzzing = []

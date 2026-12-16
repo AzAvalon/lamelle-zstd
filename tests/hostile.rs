@@ -1,5 +1,6 @@
 //! Frames made to cost memory or time give a clean error, and nothing is allocated for what a
-//! header declares: windows, content sizes, skippable frames, blocks.
+//! header declares: windows, content sizes, skippable frames, blocks. Memory that the allocator
+//! refuses is an error.
 
 use std::alloc::{GlobalAlloc, Layout, System};
 use std::cell::Cell;
@@ -9,14 +10,31 @@ use lamelle_zstd::{DecodeOptions, Decoder, Error, Limits};
 thread_local! {
     /// The largest allocation of this thread since the last [`largest_allocation`].
     static LARGEST: Cell<usize> = const { Cell::new(0) };
+    /// From what size allocations of this thread are counted, and how many there were
+    /// ([`allocations_from`]).
+    static LARGE: Cell<(usize, usize)> = const { Cell::new((usize::MAX, 0)) };
+    /// Allocations of this thread of this many bytes or more are refused ([`refusing_from`]).
+    static REFUSED_FROM: Cell<usize> = const { Cell::new(usize::MAX) };
 }
 
 struct Counting;
 
-// SAFETY: allocations are left to `System`.
+// SAFETY: allocations are left to `System`, or refused with a null pointer, which `GlobalAlloc`
+// allows.
 unsafe impl GlobalAlloc for Counting {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-        let _ = LARGEST.try_with(|it| it.set(it.get().max(layout.size())));
+        let size = layout.size();
+        if REFUSED_FROM
+            .try_with(|it| size >= it.get())
+            .unwrap_or(false)
+        {
+            return core::ptr::null_mut();
+        }
+        let _ = LARGEST.try_with(|it| it.set(it.get().max(size)));
+        let _ = LARGE.try_with(|it| {
+            let (from, count) = it.get();
+            it.set((from, count + usize::from(size >= from)));
+        });
         // SAFETY: the caller's promises are passed on.
         unsafe { System.alloc(layout) }
     }
@@ -35,6 +53,22 @@ fn largest_allocation<T>(run: impl FnOnce() -> T) -> (usize, T) {
     LARGEST.set(0);
     let result = run();
     (LARGEST.get(), result)
+}
+
+/// How many allocations of `bytes` or more `run` makes on this thread, and its result.
+fn allocations_from<T>(bytes: usize, run: impl FnOnce() -> T) -> (usize, T) {
+    LARGE.set((bytes, 0));
+    let result = run();
+    let (_, count) = LARGE.replace((usize::MAX, 0));
+    (count, result)
+}
+
+/// `run`, every allocation of `bytes` or more refused on this thread.
+fn refusing_from<T>(bytes: usize, run: impl FnOnce() -> T) -> T {
+    REFUSED_FROM.set(bytes);
+    let result = run();
+    REFUSED_FROM.set(usize::MAX);
+    result
 }
 
 /// A frame with a window of `2^window_log` bytes and no content size, of `blocks` RLE blocks of
@@ -244,5 +278,31 @@ fn decode_to_vec_allocates_what_the_headers_bound() {
     assert_eq!(
         Decoder::new().decode_to_vec(&frames, 17999),
         Err(Error::DstSizeTooSmall)
+    );
+}
+
+/// `decode_to_vec` allocates its vector once. Trying the allocator before (an allocation freed at
+/// once) would leave the vector to a second allocation, which aborts if memory runs out between
+/// the two.
+#[test]
+fn decode_to_vec_allocates_its_vector_once() {
+    // 2 MiB of one byte in 16 RLE blocks, which their headers bound exactly
+    let frame = rle_frame(17, 16, 128 << 10);
+    let mut decoder = Decoder::new();
+    let (count, result) = allocations_from(1 << 20, || decoder.decode_to_vec(&frame, 64 << 20));
+    assert_eq!(result, Ok(vec![b'x'; 2 << 20]));
+    assert_eq!(count, 1);
+}
+
+/// Memory that the allocator refuses is an error, not an abort, and the decoder decodes on.
+#[test]
+fn refused_memory_is_an_error() {
+    let frame = rle_frame(17, 16, 128 << 10);
+    let mut decoder = Decoder::new();
+    let result = refusing_from(1 << 20, || decoder.decode_to_vec(&frame, 64 << 20));
+    assert_eq!(result, Err(Error::MemoryAllocation));
+    assert_eq!(
+        decoder.decode_to_vec(&frame, 64 << 20),
+        Ok(vec![b'x'; 2 << 20])
     );
 }
