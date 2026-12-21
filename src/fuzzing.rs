@@ -153,6 +153,9 @@ pub fn decode(data: &[u8]) {
         let start = decode_on_every_isa(stream, prefix);
         match start {
             Ok(start) => assert!(all.starts_with(&start) && start.len() == len),
+            // a window over `max_window_log` is refused by a prefix decode (which copies the
+            // window), not by a whole one (whose output is the window)
+            Err(Error::WindowTooLarge) => {}
             Err(error) => panic!("decodes whole, but its start fails: {error:?}"),
         }
     }
