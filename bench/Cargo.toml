@@ -1,6 +1,6 @@
 [package]
 name = "lamelle-zstd-bench"
-version = "0.1.0"
+version = "0.1.1"
 edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
@@ -13,7 +13,7 @@ publish = false
 workspace = true
 
 [dependencies]
-lamelle-zstd = { path = ".." , version = "0.1.0" }
+lamelle-zstd = { path = ".." , version = "0.1.1" }
 # the pure-Rust zstd decoders, at their latest release (petunia-zstd: MPL-2.0, a dependency of this
 # unpublished crate only: deny.toml)
 ruzstd = { version = "0.9.1" }
