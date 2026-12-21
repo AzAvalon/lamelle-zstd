@@ -20,6 +20,7 @@ The decoder reads data that may be untrusted. In scope:
 
 - crafted data that makes the decoder panic, crash the process, read or write out of bounds, or
   allocate or compute far beyond what the size of its input justifies;
-- memory unsafety in the vector kernels (the only code allowed to use `unsafe`).
+- memory unsafety in the vector kernels or in the zeroed allocation of `decode_to_vec` (the only
+  code allowed to use `unsafe`).
 
 The fuzz targets (`fuzz/`) are the place to start reproducing an issue.

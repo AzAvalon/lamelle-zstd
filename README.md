@@ -44,7 +44,7 @@ that need a dictionary are refused.
 
 | Feature | What it adds |
 |---|---|
-| `simd` (default) | The kernels of Bun's decoder: assembly for x86-64 with BMI2 and AVX2 (chosen at run time) and for aarch64, and Rust on raw pointers. `LAMELLE_ZSTD_SIMD=scalar` caps them. This is the only code with `unsafe`: without the feature, the crate forbids `unsafe` and gives the same bytes, more slowly. Other targets (32-bit, WebAssembly) take the safe code. |
+| `simd` (default) | The kernels of Bun's decoder: assembly for x86-64 with BMI2 and AVX2 (chosen at run time) and for aarch64, and Rust on raw pointers. `LAMELLE_ZSTD_SIMD=scalar` caps them. With the zeroed allocation of `decode_to_vec` that may fail (`src/zeroed.rs`), this is the only code with `unsafe`: without the feature, the crate forbids `unsafe` and gives the same bytes, more slowly. Other targets (32-bit, WebAssembly) take the safe code. |
 | `fuzzing` | The entry points of the fuzz targets. They are not part of the API. |
 
 ## Speed

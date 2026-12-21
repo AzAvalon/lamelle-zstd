@@ -29,8 +29,9 @@ make lint-bench    # clippy on the benchmark crate (bench/)
 
 - **Untrusted input.** Sizes, offsets and counts read from a file are checked before any
   arithmetic or allocation, and no input may make the decoder panic. `unsafe` is only in the
-  `simd` module (the vector kernels, feature `simd`), where each block says why it is sound.
-  Without the feature, the crate forbids it.
+  `simd` module (the vector kernels) and in `src/zeroed.rs` (the one exception: the zeroed
+  allocation of `decode_to_vec`, which safe code cannot make fallible), both behind the feature
+  `simd`, where each block says why it is sound. Without the feature, the crate forbids it.
 - **Output.** The decoder gives the bytes of its reference, libzstd. A change of
   bytes is a bug, unless it is opt-in.
 - **Dependencies.** Edition 2024, the MSRV of `Cargo.toml`, stable Rust. Requirements are at the
