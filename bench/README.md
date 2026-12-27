@@ -47,6 +47,14 @@ libzstd's. An external's id is `<lib>` or `<lib>@<variant>` (the row's `lib` and
 
 Results go to `--out`: `summary.json` (the rows that the site reads) and `results.jsonl`.
 
+## The site
+
+The history page and the page of one commit (`pages/`) show the runs that `ci/pages.py` stores.
+Each run keeps what its runners recorded (processor, compiler and flags, rounds and passes) and
+the versions of the other decoders from `Cargo.lock`. The pages show these in their section
+"Measurement setup", and "not recorded" for a run without them. Both open on x86-64; the address
+of a page keeps its filters.
+
 ## Pull requests
 
 A pull request carrying the label `bench` runs `make bench-self` (and `make bench-self-wasm`)
