@@ -151,6 +151,28 @@ fn measure(
 }
 
 #[cfg(not(target_family = "wasm"))]
+/// The decoders that failed in a round: their times are dropped, and the reason of one that passed
+/// the check becomes `timing failed`.
+fn timing_failed<'a>(
+    ids: impl Iterator<Item = &'a str>,
+    times: &mut [Vec<f64>],
+    checks: &mut [String],
+    rounds: usize,
+) -> Vec<&'a str> {
+    let mut failed = Vec::new();
+    for ((id, times), check) in ids.zip(times).zip(checks) {
+        if times.len() < rounds {
+            times.clear();
+            if check == "identical" {
+                *check = "timing failed".into();
+            }
+            failed.push(id);
+        }
+    }
+    failed
+}
+
+#[cfg(not(target_family = "wasm"))]
 /// The summary rows of a corpus, externals first.
 fn rows_of(
     cell: &Cell,
@@ -172,6 +194,7 @@ fn rows_of(
             .join(",")
     };
     let mut rows = Vec::new();
+    let mut failed = Vec::new();
     let mut ok = |lib: &str,
                   id: &str,
                   variant: &str,
@@ -198,9 +221,13 @@ fn rows_of(
         if !times.is_empty() {
             let (lib, variant) = id.split_once('@').unwrap_or((id, "plain"));
             ok(lib, id, variant, times, None, check);
+        } else {
+            let (lib, variant) = id.split_once('@').unwrap_or((id, "plain"));
+            failed.push(format!(
+                r#"{{"lib":"{lib}","decoder":"{id}","slide":"{name}","scenario":"{scenario}","storage":"mem","variant":"{variant}","threads":1,"pass":"warm","status":"failed","bytes":"{check}"}}"#
+            ));
         }
     }
-    let mut failed = Vec::new();
     for (nth, (id, lib, variant, _)) in cell.decoders.iter().enumerate() {
         if times[nth].is_empty() {
             failed.push(format!(
@@ -259,14 +286,21 @@ fn external_parity(
     if theirs.len() != expected.len() {
         return Ok("not checked (no -fnv)".into());
     }
-    let differ = expected
-        .iter()
-        .zip(theirs)
-        .filter(|(bytes, theirs)| format!("{:016x}", fnv1a64(bytes)) != *theirs)
-        .count();
-    Ok(match differ {
-        0 => "identical".into(),
-        _ => format!("{differ} of {} differ", expected.len()),
+    let (mut differ, mut failed) = (0, 0);
+    for (bytes, theirs) in expected.iter().zip(theirs) {
+        if theirs == "failed" {
+            failed += 1;
+        } else if format!("{:016x}", fnv1a64(bytes)) != theirs {
+            differ += 1;
+        }
+    }
+    Ok(match (differ, failed) {
+        (0, 0) => "identical".into(),
+        (0, _) => format!("{failed} of {} not decoded", expected.len()),
+        _ => format!(
+            "{differ} of {} differ; {failed} not decoded",
+            expected.len()
+        ),
     })
 }
 
@@ -310,7 +344,7 @@ fn run(args: &[String]) -> Result<bool, Error> {
     let mut rows = Vec::new();
     let mut identical = true;
     let mut judge = |name: &str, id: &str, check: &str| {
-        if id.split('@').next() == Some("lamelle-zstd") && check != "identical" {
+        if id.starts_with("lamelle-zstd") && check != "identical" {
             identical = false;
         }
         eprintln!("{name}: {id}: {check}");
@@ -336,7 +370,7 @@ fn run(args: &[String]) -> Result<bool, Error> {
             judge(name, id, &check);
             external_checks.push(check);
         }
-        let cell = Cell {
+        let mut cell = Cell {
             name,
             scenario: &scenario,
             count: frames.len(),
@@ -346,7 +380,15 @@ fn run(args: &[String]) -> Result<bool, Error> {
             externals: &externals,
             external_checks,
         };
-        let (times, peaks, external_times) = measure(&cell, &dir, &files, rounds, &reps)?;
+        let (mut times, peaks, mut external_times) = measure(&cell, &dir, &files, rounds, &reps)?;
+        let ids = decoders.iter().map(|it| it.0);
+        for id in timing_failed(ids, &mut times, &mut cell.checks, rounds) {
+            judge(name, id, "timing failed");
+        }
+        let ids = externals.iter().map(|it| it.0.as_str());
+        for id in timing_failed(ids, &mut external_times, &mut cell.external_checks, rounds) {
+            judge(name, id, "timing failed");
+        }
         rows.extend(rows_of(&cell, times, peaks, external_times));
     }
     let meta = format!(
